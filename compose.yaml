@@ -1,0 +1,42 @@
+# Lokale Umgebung: API + Postgres. Der Sammel-Job nutzt dasselbe Image.
+# Start:        docker compose up -d --build --wait
+# Sammeln:      docker compose run --rm api python -m app.collector
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Nur lokal, für psql/uv vom Mac aus. 5433, damit ein lokales Postgres nicht kollidiert.
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      APP_VERSION: ${APP_VERSION:-local}
+    ports:
+      # Andere Host-Ports als expense-api (8000/9100), damit beide Stacks parallel laufen können.
+      - "127.0.0.1:8001:8000"
+      - "127.0.0.1:9101:9100"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

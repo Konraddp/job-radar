@@ -1,0 +1,141 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Pull Requests: ein neuer Push bricht den alten Lauf ab.
+# main: Läufe warten aufeinander.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Least Privilege: standardmäßig nur Lesezugriff. Jobs erweitern das gezielt.
+permissions:
+  contents: read
+
+# Alle Actions sind auf einen Commit-SHA gepinnt (Kommentar = Version). Ein Tag kann nachträglich
+# auf anderen Code zeigen, ein SHA nicht. Dependabot aktualisiert SHA und Kommentar gemeinsam.
+
+jobs:
+  test:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    # Echtes Postgres als Service-Container, damit die Tests gegen dieselbe
+    # Datenbank laufen wie in Produktion (lokal reicht SQLite).
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: jobradar
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: jobradar
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jobradar -d jobradar"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://jobradar:ci-only-password@localhost:5432/jobradar
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install dependencies (exactly as in uv.lock)
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Run tests against Postgres
+        run: uv run pytest -v
+
+  build:
+    name: Build, Smoke Test & Push Image
+    needs: test # läuft nur, wenn Lint und Tests grün sind
+    # Nativ auf ARM bauen: passt zum Mac (und zu ARM-Instanzen in der Cloud).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # nötig, um nach ghcr.io zu pushen
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Image tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true # Image lokal behalten: erst testen, dann genau dieses Image pushen
+          tags: |
+            job-radar:ci
+            ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: APP_VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test the built image
+        run: |
+          docker run -d --name smoke -p 8000:8000 -p 9100:9100 \
+            -e DATABASE_URL=sqlite:////tmp/smoke.db job-radar:ci
+          for i in $(seq 1 30); do
+            if body=$(curl -fsS http://127.0.0.1:8000/health); then
+              echo "$body"
+              echo "$body" | grep -q '"version":"${{ github.sha }}"' || { echo "Falsche Version im Image"; exit 1; }
+              curl -fsS http://127.0.0.1:9100/metrics | grep -q job_radar_build_info || { echo "Metrik-Port antwortet nicht"; exit 1; }
+              test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/metrics)" = 404 || { echo "/metrics ist auf dem API-Port erreichbar"; exit 1; }
+              docker run --rm job-radar:ci python -m app.collector --help > /dev/null || { echo "Sammel-Job startet nicht"; exit 1; }
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Container wurde nicht gesund:"
+          docker logs smoke
+          exit 1
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Build once, deploy many: kein zweiter Build, sondern genau das getestete Image.
+      - name: Push tested image
+        if: github.event_name != 'pull_request'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          for tag in $TAGS; do
+            docker push "$tag"
+          done

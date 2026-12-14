@@ -1,0 +1,23 @@
+# Dependabot öffnet automatisch Pull Requests für neue Versionen.
+# Die Pipeline prüft jeden davon; gemergt wird nur, was grün und geprüft ist.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      python: { patterns: ["*"] }
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ["*"] }
+
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
+    ignore:
+      # Python-Upgrades bewusst und gemeinsam mit .python-version und CI, nicht nur im Image
+      - dependency-name: python
+        update-types: ["version-update:semver-minor"]
