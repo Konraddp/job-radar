@@ -54,6 +54,31 @@ curl -s 127.0.0.1:8001/stats
 - Gentle on the API: 1 s pause between requests, retries with exponential backoff on 429/5xx,
   no retry on 403. `--probe` checks endpoint, header and schema with two requests.
 
+## First run (14 Dec 2026)
+
+| Metric | Value |
+|---|---|
+| Search terms | 5 (Softwareentwickler, Data Engineer, Python, Machine Learning, KI), nationwide, last 30 days |
+| Ads stored | 492 (500 hits, only 8 found by more than one term) |
+| Ads with full description | 492 (100 %) |
+| Requests to the BA API | 502, about 8 minutes with a 1 s pause |
+
+What the data already shows:
+
+- The BA keyword search is fuzzy: "Python" and "Data Engineer" overlapped in almost no ads.
+- A sample of 25 "KI" hits had KI in every title, but only about half were technical roles; the rest
+  were management, marketing, sales or student jobs. Keyword search finds the topic, not the role
+  or seniority. That is the analyst agent's job, and the keyword search is its baseline.
+- Besides free text, the API returns structured fields (salary range, full/part time, contract
+  length, temporary agency work). These will be read by code, not by an LLM: cheaper and testable.
+
+## Known limits
+
+- Unofficial API: endpoint and schema can change without notice (it already did, see below).
+- The collector runs on demand (`docker compose run`), there is no scheduler yet.
+- Tables are created with `create_all`; schema changes will need migrations (Alembic) later.
+- Single user, local only. No public demo.
+
 ## Data source
 
 The BA job search API is not official; it is documented by the community project
